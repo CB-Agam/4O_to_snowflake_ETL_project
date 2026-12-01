@@ -14,6 +14,9 @@ logs/*.log
 logs/
 exports/
 exports1/
+exports2/
+exports3/
+exports4/
 uploaded_exports/
 
 # OS files
