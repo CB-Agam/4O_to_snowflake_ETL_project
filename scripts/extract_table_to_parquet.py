@@ -14,6 +14,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from config.logging_config import configure_logging
 from config.settings import settings
+from config.tables_to_skip import TABLES_TO_SKIP
 from connections.fourd_connection import close_4d_connection, connect_to_4d
 from connections.snowflake_connection import (
     close_snowflake_connection,
@@ -28,40 +29,6 @@ from scripts.upload_parquet_exports import main as upload_parquet_exports
 
 DEFAULT_EXPORT_DIR = PROJECT_ROOT / "exports"
 logger = logging.getLogger(__name__)
-
-# Tables to skip during extraction (add more as needed)
-TABLES_TO_SKIP = {
-    "Acc_User_Passwords",  # ODBC error 08004 - Server rejected connection
-    "Application",
-    "Acc_Cashed_Cheque_Allocations",
-    "Acc_Cashed_Cheques",
-    "Account Joint Holders",
-    "Account Reward Points",
-    "Batches",
-    "Budget_Table",
-    "Claims_Relations",
-    "Communications Log",
-    "Converted Data Instructions",
-    "Dialogs",
-    "EB Claims",
-    "EB Claims Service Dates",
-    "Global Events",
-    "Global_Driver_Convictions",
-    "Holidays",
-    "Marine Vessel Categories",
-    "Mirror_Configs",
-    "Payment Plans Terms",
-    "Policy Payment Plans",
-    "Policy Payment Plans Terms",
-    "Portfolios",
-    "Profile TP Limit Items",
-    "Proposals",
-    "Risk EB Employee Action Log","Risk EB Employees","Risk Extensions","SBX_Documents","SBX_Files","SBX_Pending Deletions","SBX_Photos","SBX_Schedules","Surveys",
-    "System_Actions","Web Payment Request Log","Web_Proposal_Questions","zSubtable_Do_Not_Use","Background Images",
-    "Access Privileges","Acc_Cheque_Payments","Account Accumulations","Accounts","Accounts Aging Item","Accounts Aging Table","ACH Transactions","ACH Transmission Log","Adjustment","Agent Commissions","Alerts","Allocations","Audit Trail","Bank Accounts Table","Branch MasterFile",
-    "Certificates","Claims","Claims Batches","Claims Checklist","Claims Limits and Extensions","Claims OS Recovery","Claims Partc Intm Pmts","Claims Partc Reserve Pmnts","Claims Partc Reserves","Claims Partc Revision History","Claims Participants","Claims RI Split","Claims Service Actions","Claims Trans","Claims Trans Rcpt Items","Claims Trans RI","Construction Class Table","Construction Type Table","Construction Value Table","Converted Data Instructions","Core_Actions","Core_Actions_Rank Table","Country Masterfile",
-    "Data Toolbox","Delivery Table","Documents",
-}
 
 # Global tracking for signal handler
 _current_audit = None
@@ -153,21 +120,21 @@ def _discover_tables(connection) -> list[str]:
     return names
 
 
-def _source_mapping(connection, table_name: str, target_table: str) -> list[dict[str, str]]:
+def _source_mapping(connection, source_table_name: str, target_table: str) -> list[dict[str, str]]:
     cursor = connection.cursor()
     try:
-        columns = list(cursor.columns(table=table_name))
+        columns = list(cursor.columns(table=source_table_name))
     finally:
         cursor.close()
     rows = []
     for column in columns:
-        if str(column.table_name or "").casefold() != table_name.casefold():
+        if str(column.table_name or "").casefold() != source_table_name.casefold():
             continue
         name = str(column.column_name or "").strip()
         if not name:
-            raise ValueError(f"4D returned an empty column name for {table_name}")
+            raise ValueError(f"4D returned an empty column name for {source_table_name}")
         rows.append({
-            "source_table": table_name,
+            "source_table": source_table_name,
             "source_column": name,
             "source_data_type": str(column.type_name or ""),
             "target_table": target_table,
@@ -175,7 +142,7 @@ def _source_mapping(connection, table_name: str, target_table: str) -> list[dict
             "snowflake_datatype": "VARCHAR",
         })
     if not rows:
-        raise ValueError(f"4D returned no columns for table {table_name!r}")
+        raise ValueError(f"4D returned no columns for table {source_table_name!r}")
     return rows
 
 

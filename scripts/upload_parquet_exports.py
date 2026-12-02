@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
+import re
 import shutil
 import sys
 import time
@@ -21,12 +23,35 @@ from connections.snowflake_connection import (
     close_snowflake_connection,
     connect_to_snowflake,
 )
-from etl.incremental import acquire_table_run_lock, release_table_run_lock
-from etl.load import _local_file_uri
-from etl.parquet_snowflake import _qualified_name, _quote_identifier, _safe_stage_component
 from etl.table_status import TableStatusStore
+from etl.table_upload_lock import acquire_table_upload_lock, release_table_upload_lock
 
 logger = logging.getLogger(__name__)
+
+
+def _quote_identifier(identifier: str) -> str:
+    value = str(identifier).strip()
+    if not value or "\x00" in value:
+        raise ValueError(f"Invalid Snowflake identifier: {identifier!r}")
+    return '"' + value.replace('"', '""') + '"'
+
+
+def _qualified_name(database: str, schema: str, object_name: str) -> str:
+    return ".".join(_quote_identifier(part) for part in (database, schema, object_name))
+
+
+def _safe_stage_component(value: str, label: str) -> str:
+    component = re.sub(r"[^A-Za-z0-9_-]+", "_", value.strip()).strip("_")
+    if not component:
+        raise ValueError(f"{label} must contain at least one alphanumeric character")
+    return component
+
+
+def _local_file_uri(file_path: Path) -> str:
+    resolved_path = file_path.resolve()
+    if os.name == "nt":
+        return f"file://{resolved_path.as_posix()}"
+    return resolved_path.as_uri()
 
 
 def _parquet_info(path: Path) -> tuple[str, str, list[str], int]:
@@ -84,9 +109,7 @@ def _upload_file(
     stage_created = False
     table_created = False
     try:
-        lock = acquire_table_run_lock(
-            cursor, connection, database, schema, lock_name, [], reuse_existing_strategy=True
-        )
+        lock = acquire_table_upload_lock(cursor, connection, database, schema, lock_name)
         definitions = ", ".join(f"{_quote_identifier(name)} VARCHAR" for name in columns)
         column_sql = ", ".join(_quote_identifier(name) for name in columns)
         cursor.execute(f"CREATE TEMPORARY STAGE {stage}")
@@ -145,7 +168,7 @@ def _upload_file(
                 cleanup_failed = True
         if lock is not None:
             try:
-                release_table_run_lock(cursor, connection, lock, lock_name)
+                release_table_upload_lock(cursor, connection, lock, lock_name)
             except Exception:
                 logger.exception("Could not release upload lock for %s", target)
                 cleanup_failed = True

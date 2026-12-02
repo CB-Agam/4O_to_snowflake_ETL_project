@@ -5,7 +5,44 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
-from etl.load import build_source_query
+_SOURCE_RAW_TIMESTAMP_COLUMNS = {
+    "CREATED_ON",
+    "MODIFIED_ON",
+    "CREATED_DATE",
+    "MODIFIED_DATE",
+    "CREATED_TIMESTAMP",
+    "MODIFIED_TIMESTAMP",
+    "UPDATED_ON",
+    "UPDATED_TIMESTAMP",
+}
+
+
+def build_source_query(
+    source_table: str,
+    source_columns: Sequence[str],
+    raw_text_columns: Sequence[str] = (),
+) -> str:
+    columns = [str(column).strip() for column in source_columns if str(column).strip()]
+    if not columns:
+        raise ValueError(f"No source columns provided for table: {source_table}")
+
+    def quote_identifier(identifier: str) -> str:
+        return "[" + identifier.replace("]", "]]") + "]"
+
+    raw_text_column_names = {
+        str(column).strip().upper().replace(" ", "_").replace("-", "_")
+        for column in raw_text_columns
+    }
+
+    def source_expression(column: str) -> str:
+        normalized = column.strip().upper().replace(" ", "_").replace("-", "_")
+        if normalized in _SOURCE_RAW_TIMESTAMP_COLUMNS or normalized in raw_text_column_names:
+            # Avoid ODBC conversion failures on invalid source dates.
+            return f"CAST({quote_identifier(column)} AS VARCHAR)"
+        return quote_identifier(column)
+
+    selected_columns = ", ".join(source_expression(column) for column in columns)
+    return f"SELECT {selected_columns} FROM {quote_identifier(source_table.strip())}"
 
 
 @dataclass(frozen=True)
