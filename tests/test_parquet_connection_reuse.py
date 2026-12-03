@@ -65,7 +65,7 @@ class ParquetConnectionReuseTests(unittest.TestCase):
                 exit_code = extract.main([
                     "--table", "Account Contacts", "--export-dir", str(export_dir),
                     "--archive-dir", str(archive_dir), "--database", "DB",
-                    "--schema", "SCHEMA",
+                    "--schema", "SCHEMA", "--no-watchdog",
                 ])
 
             self.assertEqual(exit_code, 0)

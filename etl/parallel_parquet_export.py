@@ -31,6 +31,7 @@ from etl.source_extract import (
     count_source_rows,
     stream_source_batches,
 )
+from monitoring.progress_registry import registry as progress
 
 logger = logging.getLogger(__name__)
 
@@ -211,18 +212,23 @@ def export_table_to_parquet_parallel(
                 number: int,
                 path: Path,
             ) -> _WorkerResult:
-                table, serialization_seconds = _convert_batch(
-                    batch,
-                    source_columns,
-                    target_columns,
-                    row_mapping,
-                    snowflake_types,
-                    source_table,
-                    schema,
-                )
-                write_started = perf_counter()
-                with pq.ParquetWriter(path, schema, compression="snappy") as writer:
-                    writer.write_table(table)
+                progress.beat("convert", batch=number)
+                try:
+                    table, serialization_seconds = _convert_batch(
+                        batch,
+                        source_columns,
+                        target_columns,
+                        row_mapping,
+                        snowflake_types,
+                        source_table,
+                        schema,
+                    )
+                    progress.beat("write", batch=number)
+                    write_started = perf_counter()
+                    with pq.ParquetWriter(path, schema, compression="snappy") as writer:
+                        writer.write_table(table)
+                finally:
+                    progress.release_thread()
                 return _WorkerResult(
                     number,
                     path,
@@ -246,7 +252,9 @@ def export_table_to_parquet_parallel(
                         executor.submit(write_chunk, batch, task_number, path)
                     )
                     if len(pending) >= active_workers:
+                        progress.beat("waiting_workers", batch=task_number)
                         results.append(pending.pop(0).result())
+                        progress.beat("fetched", batch=task_number)
 
                 extraction = stream_source_batches(
                     source_connection,
@@ -254,6 +262,7 @@ def export_table_to_parquet_parallel(
                     resolved_fetch_size,
                     dispatch,
                 )
+                progress.beat("waiting_workers", batch=task_number)
                 results.extend(future.result() for future in pending)
             if extraction is None:
                 raise RuntimeError("4D Parquet extraction did not complete")
@@ -296,15 +305,20 @@ def export_table_to_parquet_parallel(
                 try:
                     cursor = connection.cursor()
                     query_started = perf_counter()
+                    progress.beat("query")
                     cursor.execute(worker_query)
                     worker_query_seconds = perf_counter() - query_started
                     with pq.ParquetWriter(path, schema, compression="snappy") as writer:
+                        batch_number = 0
                         while True:
                             fetch_started = perf_counter()
+                            progress.beat("fetch", batch=batch_number + 1)
                             batch = cursor.fetchmany(resolved_fetch_size)
                             worker_fetch_seconds += perf_counter() - fetch_started
                             if not batch:
                                 break
+                            batch_number += 1
+                            progress.beat("convert", batch=batch_number, add_rows=len(batch))
                             for row in batch:
                                 if len(row) != len(source_columns):
                                     raise ValueError(
@@ -331,6 +345,7 @@ def export_table_to_parquet_parallel(
                             )
                             serialization_seconds += elapsed
                             write_started = perf_counter()
+                            progress.beat("write", batch=batch_number)
                             writer.write_table(table)
                             parquet_write_seconds += perf_counter() - write_started
                             rows_written += table.num_rows
@@ -340,6 +355,7 @@ def export_table_to_parquet_parallel(
                             f"expected {key_range.expected_rows}"
                         )
                 finally:
+                    progress.release_thread()
                     if cursor is not None:
                         try:
                             cursor.close()
@@ -382,6 +398,7 @@ def export_table_to_parquet_parallel(
             )
 
         results.sort(key=lambda result: result.worker_number)
+        progress.beat("merge")
         _merge_parquet(results, final_partial, schema, extracted_count, source_table)
         final_file = pq.ParquetFile(final_partial)
         try:

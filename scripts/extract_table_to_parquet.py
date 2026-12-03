@@ -20,11 +20,13 @@ from connections.snowflake_connection import (
     close_snowflake_connection,
     connect_to_snowflake,
 )
-from etl.audit import SnowflakeAuditLogger
+from etl.audit import SnowflakeAuditLogger, _quote_snowflake_identifier
 from etl.parallel_parquet_export import export_table_to_parquet_parallel
 from etl.parquet_export import _safe_path_component
 from etl.source_extract import SourceRowCountUnavailable
 from etl.table_status import TableStatusStore
+from monitoring.progress_registry import registry as progress
+from monitoring.watchdog import SnowflakeEventSink, Watchdog
 from scripts.upload_parquet_exports import main as upload_parquet_exports
 
 DEFAULT_EXPORT_DIR = PROJECT_ROOT / "exports"
@@ -212,7 +214,59 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Leave extracted Parquet files READY without starting the uploader",
     )
+    parser.add_argument(
+        "--no-watchdog",
+        action="store_true",
+        help="Disable the stall watchdog (logs/etl_watchdog.log)",
+    )
+    parser.add_argument(
+        "--watchdog-warn-minutes",
+        type=float,
+        default=5.0,
+        help="Minutes without progress before a WARNING (default: 5)",
+    )
+    parser.add_argument(
+        "--watchdog-critical-minutes",
+        type=float,
+        default=15.0,
+        help="Minutes without progress before a CRITICAL/STUCK report (default: 15)",
+    )
+    parser.add_argument(
+        "--watchdog-snowflake-log",
+        action="store_true",
+        help=(
+            "Let the watchdog update ETL_PIPELINE_LOG using its own Snowflake "
+            "connection (automatic unless SNOWFLAKE_AUTHENTICATOR is externalbrowser)"
+        ),
+    )
     return parser.parse_args(argv)
+
+
+def _start_watchdog(args: argparse.Namespace) -> Watchdog | None:
+    if args.no_watchdog:
+        return None
+    sink = None
+    if args.watchdog_snowflake_log or settings.snowflake_authenticator != "externalbrowser":
+        sink = SnowflakeEventSink(
+            connect_to_snowflake,
+            ".".join(
+                (
+                    _quote_snowflake_identifier(args.database),
+                    _quote_snowflake_identifier(args.schema),
+                    '"ETL_PIPELINE_LOG"',
+                )
+            ),
+            PROJECT_ROOT / "logs",
+            logging.getLogger("etl.watchdog"),
+        )
+    watchdog = Watchdog(
+        warn_seconds=args.watchdog_warn_minutes * 60,
+        critical_seconds=args.watchdog_critical_minutes * 60,
+        log_dir=PROJECT_ROOT / "logs",
+        sink=sink,
+    )
+    watchdog.start()
+    return watchdog
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -226,12 +280,15 @@ def main(argv: list[str] | None = None) -> int:
     last_table_step = None
     last_table_name = None
     batch_id = None
+    watchdog = None
     global _current_audit, _current_status_store, _current_batch_id
     try:
         if not args.database.strip() or not args.schema.strip():
             raise ValueError(
                 "Snowflake database and schema are required for extraction audit logging"
             )
+        watchdog = _start_watchdog(args)
+        progress.beat("starting", table="SETUP")
         snowflake_connection = connect_to_snowflake()
         audit = SnowflakeAuditLogger(
             snowflake_connection, args.database, args.schema
@@ -341,18 +398,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{processed_count}/{len(selected_tables)}] Processing table: {table_name}")
             logger.info("Processing table %d/%d: %s", processed_count, len(selected_tables), table_name)
             table_step = None
+            progress.begin_table(table_name)
             if not status_store.begin_extraction(batch_id, target_table):
                 current = status_store.get_row(batch_id, target_table)
                 message = (
                     f"Skipping {table_name}: batch status is already {current.status}"
                 )
                 logger.info(message)
+                progress.end_table(table_name, "SKIPPED")
                 _record_skip(audit, step_name, target_table, message)
                 continue
             table_step = audit.record(
                 step_name, "RUNNING", target_table,
                 json.dumps({"export_run_id": run_id, "format": "parquet"}),
             )
+            progress.attach_step(table_name, audit.run_id, table_step)
             # Track last table step in case of crash (both local and global for signal handler)
             last_table_step = table_step
             last_table_name = table_name
@@ -385,6 +445,7 @@ def main(argv: list[str] | None = None) -> int:
                     result.file_path,
                 )
                 output_paths = (result.file_path,)
+                progress.end_table(table_name, "EXTRACTED", rows=result.row_count)
                 relative_path = result.file_path.resolve().relative_to(
                     args.export_dir.resolve()
                 )
@@ -429,6 +490,7 @@ def main(argv: list[str] | None = None) -> int:
                     "message": str(exc),
                 }
                 logger.warning("Skipping %s: %s; row count unknown", table_name, exc)
+                progress.end_table(table_name, "SKIPPED", error=str(exc))
                 status_store.mark_extraction_failed(
                     batch_id, target_table, str(exc)
                 )
@@ -436,6 +498,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Skipping {table_name}: {exc}; row count unknown")
             except Exception as exc:
                 logger.exception("4D extraction failed for %s", table_name)
+                progress.end_table(table_name, "FAILED", error=str(exc))
                 print(f"Extraction failed for {table_name}: {exc}")
                 try:
                     status_store.mark_extraction_failed(
@@ -520,9 +583,11 @@ def main(argv: list[str] | None = None) -> int:
                     args.schema,
                 ]
                 logger.info("Starting Snowflake upload for batch %s", batch_id)
+                progress.beat("upload", table="UPLOAD")
                 upload_result = upload_parquet_exports(
                     upload_args, connection=snowflake_connection
                 )
+                progress.release_thread()
                 if upload_result:
                     logger.error(
                         "Upload failed for batch %s with exit code %s",
@@ -571,6 +636,8 @@ def main(argv: list[str] | None = None) -> int:
         
         exit_code = 1
     finally:
+        if watchdog is not None:
+            watchdog.stop()
         if source_connection is not None:
             try:
                 close_4d_connection(source_connection)

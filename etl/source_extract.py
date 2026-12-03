@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
+from monitoring.progress_registry import registry as progress
+
 _SOURCE_RAW_TIMESTAMP_COLUMNS = {
     "CREATED_ON",
     "MODIFIED_ON",
@@ -107,6 +109,7 @@ def count_source_rows(source_connection: Any, source_table: str) -> int:
     quoted_table = "[" + table_name.replace("]", "]]") + "]"
     cursor = source_connection.cursor()
     try:
+        progress.beat("count")
         cursor.execute(f"SELECT COUNT(*) FROM {quoted_table}")
         result = cursor.fetchone()
     finally:
@@ -135,20 +138,25 @@ def stream_source_batches(
 
     cursor = source_connection.cursor()
     rows_extracted = 0
+    batch_number = 0
     query_seconds = 0.0
     fetch_seconds = 0.0
     consume_seconds = 0.0
     try:
         started = perf_counter()
+        progress.beat("query")
         cursor.execute(query)
         query_seconds = perf_counter() - started
 
         while True:
             started = perf_counter()
+            progress.beat("fetch", batch=batch_number + 1)
             batch = cursor.fetchmany(fetch_size)
             fetch_seconds += perf_counter() - started
             if not batch:
                 break
+            batch_number += 1
+            progress.beat("fetched", batch=batch_number, add_rows=len(batch))
 
             started = perf_counter()
             consume_batch(batch)

@@ -178,3 +178,14 @@ Coordinates the upload:
 4. Marks successful uploads as `UPLOADED`, archives the files, and records
    the archive path. Failures are logged and reflected in the exit code.
 5. Closes only a connection that it opened itself and returns an exit code.
+
+## Stall watchdog (monitoring package)
+
+Extraction now starts an independent daemon thread (`monitoring/watchdog.py`) that only observes; it never stops, restarts or alters extraction, never touches Parquet files and never marks a table successful.
+
+- `monitoring/progress_registry.py`: `registry.beat(phase, ...)` is called from `stream_source_batches`, `count_source_rows`, the Parquet worker functions and the table loop. It records per thread: table, phase (query/fetch/convert/write/merge/waiting_workers/upload), batch number, rows and last progress time.
+- `Watchdog.check_once`: WARNING after 5 min and CRITICAL after 15 min without progress (`--watchdog-warn-minutes`, `--watchdog-critical-minutes`). CRITICAL logs the stuck thread's stack trace and a phase-based root-cause hint. It also reports dead threads, failed tables and memory pressure (psutil).
+- `logs/etl_watchdog.log`: progress, warnings, errors and root causes. `logs/etl_watchdog_state.json`: latest snapshot.
+- `SnowflakeEventSink`: updates the existing `ETL_PIPELINE_LOG` row (`RUN_ID` + `RUN_STEP_NO`, only while STATUS is RUNNING or STUCK) using its own connection. Failed events stay in `logs/watchdog_pending_events.jsonl` and are retried every 60 s. It is automatic unless `SNOWFLAKE_AUTHENTICATOR` is `externalbrowser` (a second connection would open another browser login); force it with `--watchdog-snowflake-log`.
+- `--no-watchdog` disables it.
+- `scripts/watchdog_report.py`: read-only report (processes, CPU/IO, connections, tables, stuck workers, rows, durations, errors). It also works for a run already in progress that has no watchdog.
