@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 .venv/
 env_etl/
+env_etl_clean/
+env_etl_pythonorg/
 
 # Environment
 .env

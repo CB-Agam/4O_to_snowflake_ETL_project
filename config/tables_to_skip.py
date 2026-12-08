@@ -7,5 +7,5 @@ TABLES_TO_SKIP = {
     "Acc_Cashed_Cheques",
     "Account Joint Holders",
     "Account Reward Points",
-    "Transaction",
+    # "Transaction",
 }

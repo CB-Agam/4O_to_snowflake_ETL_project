@@ -25,12 +25,13 @@ from connections.snowflake_connection import (
 )
 from etl.audit import SnowflakeAuditLogger, _quote_snowflake_identifier
 from etl.parallel_parquet_export import export_table_to_parquet_parallel
+from etl.parallel_upload import upload_table_batch_parallel
 from etl.parquet_export import _safe_path_component
 from etl.source_extract import SourceRowCountUnavailable
 from etl.table_status import TableStatusStore
 from monitoring.progress_registry import registry as progress
 from monitoring.watchdog import SnowflakeEventSink, Watchdog
-from scripts.upload_parquet_exports import main as upload_parquet_exports
+from scripts.upload_parquet_exports import main as upload_parquet_exports, _upload_file_wrapper
 
 DEFAULT_EXPORT_DIR = PROJECT_ROOT / "exports"
 logger = logging.getLogger(__name__)
@@ -272,40 +273,6 @@ def _start_watchdog(args: argparse.Namespace) -> Watchdog | None:
     return watchdog
 
 
-def _upload_table_worker(
-    batch_id: str,
-    table_name: str,
-    export_dir: Path,
-    archive_dir: Path,
-    database: str,
-    schema: str,
-    retry_attempts: int,
-) -> tuple[str, int]:
-    """Upload a single table in a background thread. Returns (table_name, exit_code)."""
-    try:
-        logger.info("Starting parallel upload for %s in batch %s", table_name, batch_id)
-        upload_args = [
-            "--batch-id",
-            batch_id,
-            "--export-dir",
-            str(export_dir),
-            "--archive-dir",
-            str(archive_dir),
-            "--database",
-            database,
-            "--schema",
-            schema,
-            "--retry-attempts",
-            str(retry_attempts),
-        ]
-        result = upload_parquet_exports(upload_args, connection=None)
-        logger.info("Parallel upload completed for %s: exit code %s", table_name, result)
-        return table_name, result
-    except Exception as exc:
-        logger.exception("Parallel upload failed for %s", table_name)
-        return table_name, 1
-
-
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     configure_logging(disable_file_logging=args.no_file_logging)
@@ -317,8 +284,6 @@ def main(argv: list[str] | None = None) -> int:
     last_table_step = None
     last_table_name = None
     batch_id = None
-    upload_executor = None
-    upload_futures = []
     watchdog = None
     global _current_audit, _current_status_store, _current_batch_id
     try:
@@ -495,23 +460,6 @@ def main(argv: list[str] | None = None) -> int:
                     result.row_count,
                 )
                 
-                # Start parallel upload if auto-upload enabled
-                if not args.no_auto_upload:
-                    if upload_executor is None:
-                        upload_executor = ThreadPoolExecutor(max_workers=2)
-                    logger.info("Queueing parallel upload for %s", target_table)
-                    future = upload_executor.submit(
-                        _upload_table_worker,
-                        batch_id,
-                        target_table,
-                        args.export_dir,
-                        args.archive_dir,
-                        args.database,
-                        args.schema,
-                        2,  # retry attempts
-                    )
-                    upload_futures.append(future)
-                
                 audit.finish_step(
                     table_step,
                     "SUCCESS",
@@ -626,57 +574,39 @@ def main(argv: list[str] | None = None) -> int:
         _last_table_step = None
         _last_table_name = None
         
-        # Wait for all parallel uploads to complete
-        if upload_futures:
-            logger.info("Waiting for %d parallel uploads to complete...", len(upload_futures))
-            print(f"Waiting for {len(upload_futures)} parallel uploads to complete...")
-            for future in upload_futures:
-                try:
-                    table_name, upload_exit = future.result(timeout=600)  # 10 min timeout per upload
-                    if upload_exit != 0:
-                        logger.error("Parallel upload failed for %s", table_name)
-                        exit_code = 1
-                except Exception as exc:
-                    logger.exception("Error waiting for parallel upload: %s", exc)
-                    exit_code = 1
-            
-            if upload_executor:
-                upload_executor.shutdown(wait=True)
-                upload_executor = None
-            
-            logger.info("All parallel uploads completed")
-            print("All parallel uploads completed")
-        elif not args.no_auto_upload:
-            # Fallback to sequential upload if no parallel uploads were started
-            if status_store.eligible_rows(batch_id):
-                upload_args = [
-                    "--batch-id",
-                    batch_id,
-                    "--export-dir",
-                    str(args.export_dir),
-                    "--archive-dir",
-                    str(args.archive_dir),
-                    "--database",
-                    args.database,
-                    "--schema",
-                    args.schema,
-                ]
-                logger.info("Starting sequential Snowflake upload for batch %s (no parallel uploads started)", batch_id)
+        # Launch parallel uploads for all READY tables when --table all is used
+        if not args.no_auto_upload:
+            eligible_rows = status_store.eligible_rows(batch_id)
+            if eligible_rows:
+                logger.info("Starting parallel uploads for batch %s (%d tables)", batch_id, len(eligible_rows))
+                print(f"Starting parallel uploads for {len(eligible_rows)} tables...")
                 progress.beat("upload", table="UPLOAD")
-                upload_result = upload_parquet_exports(
-                    upload_args, connection=snowflake_connection
+                
+                total, succeeded, failed = upload_table_batch_parallel(
+                    batch_id,
+                    status_store,
+                    args.export_dir,
+                    args.archive_dir,
+                    args.database,
+                    args.schema,
+                    _upload_file_wrapper,
+                    max_workers=3,
+                    retry_attempts=2,
                 )
+                
                 progress.release_thread()
-                if upload_result:
-                    logger.error(
-                        "Upload failed for batch %s with exit code %s",
-                        batch_id,
-                        upload_result,
-                    )
+                
+                logger.info(
+                    "Parallel upload completed: batch=%s total=%d succeeded=%d failed=%d",
+                    batch_id, total, succeeded, failed
+                )
+                print(f"Upload completed: {succeeded}/{total} succeeded, {failed} failed")
+                
+                if failed > 0:
                     exit_code = 1
             else:
                 logger.info(
-                    "No READY or upload-failed tables in batch %s; skipping uploader",
+                    "No READY or upload-failed tables in batch %s; skipping uploads",
                     batch_id,
                 )
                 print("No tables are READY for upload; skipping Snowflake upload.")
@@ -716,10 +646,6 @@ def main(argv: list[str] | None = None) -> int:
         exit_code = 1
     finally:
         # Shutdown upload executor if it was started
-        if upload_executor is not None:
-            logger.info("Shutting down upload executor...")
-            upload_executor.shutdown(wait=False)
-        
         if watchdog is not None:
             watchdog.stop()
         if source_connection is not None:

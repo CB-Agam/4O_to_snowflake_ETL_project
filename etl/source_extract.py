@@ -16,6 +16,9 @@ _SOURCE_RAW_TIMESTAMP_COLUMNS = {
     "MODIFIED_TIMESTAMP",
     "UPDATED_ON",
     "UPDATED_TIMESTAMP",
+    "BRANCH_DATE",  # Add any date columns from Branch MasterFile
+    "LAST_MODIFIED",
+    "EFFECTIVE_DATE",
 }
 
 
