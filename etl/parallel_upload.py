@@ -20,9 +20,11 @@ def upload_table_batch_parallel(
     upload_func,
     max_workers: int = 3,
     retry_attempts: int = 2,
+    snowflake_connection=None,
 ) -> tuple[int, int, int]:
     """
     Upload all READY tables in parallel. Returns (total, succeeded, failed).
+    If snowflake_connection is provided, it will be reused instead of creating new ones.
     """
     rows = status_store.eligible_rows(batch_id)
     if not rows:
@@ -72,6 +74,7 @@ def upload_table_batch_parallel(
                 archive_dir,
                 upload_func,
                 retry_attempts,
+                snowflake_connection,
             )
             futures[future] = table_name
         
@@ -114,6 +117,7 @@ def _upload_single_table(
     archive_dir: Path,
     upload_func,
     retry_attempts: int,
+    snowflake_connection=None,
 ) -> bool:
     """Upload a single table with retry logic. Returns True if successful."""
     if not status_store.begin_upload(batch_id, table_name):
@@ -126,6 +130,7 @@ def _upload_single_table(
             database,
             schema,
             retry_attempts,
+            snowflake_connection,
         )
         
         status_store.mark_uploaded(batch_id, table_name, loaded_rows)

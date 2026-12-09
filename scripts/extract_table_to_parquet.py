@@ -592,6 +592,7 @@ def main(argv: list[str] | None = None) -> int:
                     _upload_file_wrapper,
                     max_workers=3,
                     retry_attempts=2,
+                    snowflake_connection=snowflake_connection,
                 )
                 
                 progress.release_thread()

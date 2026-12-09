@@ -415,9 +415,16 @@ if __name__ == "__main__":
     sys.exit(main())
 
 
-def _upload_file_wrapper(path: Path, database: str, schema: str, retry_attempts: int) -> int:
-    """Wrapper for parallel upload to get loaded rows from a parquet file."""
-    connection = connect_to_snowflake()
+def _upload_file_wrapper(path: Path, database: str, schema: str, retry_attempts: int, connection=None) -> int:
+    """Wrapper for parallel upload to get loaded rows from a parquet file.
+    
+    If connection is provided, it will be used instead of creating a new one.
+    """
+    own_connection = connection is None
+    if own_connection:
+        from connections.snowflake_connection import connect_to_snowflake
+        connection = connect_to_snowflake()
+    
     try:
         batch_id, target, columns, expected_rows = _parquet_info(path)
         loaded_rows = _upload_file(
@@ -431,8 +438,10 @@ def _upload_file_wrapper(path: Path, database: str, schema: str, retry_attempts:
         )
         return loaded_rows
     finally:
-        try:
-            close_snowflake_connection(connection)
-        except Exception:
-            logger.exception("Could not close connection in wrapper")
+        if own_connection and connection is not None:
+            try:
+                from connections.snowflake_connection import close_snowflake_connection
+                close_snowflake_connection(connection)
+            except Exception:
+                logger.exception("Could not close connection in wrapper")
 
