@@ -1,0 +1,130 @@
+================================================================================
+                    BATCH UPLOAD - QUICK REFERENCE
+================================================================================
+
+SCRIPT: scripts/upload_batch_by_id.py
+
+================================================================================
+                           BASIC COMMANDS
+================================================================================
+
+1. UPLOAD BATCH TO DEFAULT SCHEMA
+   python .\scripts\upload_batch_by_id.py --batch-id "BATCH-ID-HERE"
+
+2. UPLOAD TO SPECIFIC SCHEMA
+   python .\scripts\upload_batch_by_id.py --batch-id "BATCH-ID-HERE" --schema CLAIMS_SOURCE
+
+3. UPLOAD AND ARCHIVE FILES
+   python .\scripts\upload_batch_by_id.py --batch-id "BATCH-ID-HERE" --archive
+
+4. UPLOAD TO SPECIFIC DATABASE/SCHEMA
+   python .\scripts\upload_batch_by_id.py --batch-id "BATCH-ID-HERE" ^
+     --database DW_AGAM_DEV --schema CLAIMS_SOURCE
+
+================================================================================
+                       FINDING YOUR BATCH ID
+================================================================================
+
+List all available batch IDs:
+  Get-ChildItem -Path "exports" -Recurse -Filter "*.parquet"
+
+Directory structure:
+  exports/[TABLE_NAME]/[BATCH-ID]/[table_name].parquet
+
+Example:
+  exports/CLAIMS_TRANS_RCPT_ITEMS/c5732d5c-d69c-4bd7-8e32-9b03eeb93a75/claims_trans_rcpt_items.parquet
+                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                   This is your BATCH ID
+
+================================================================================
+                         REAL EXAMPLES
+================================================================================
+
+Example 1: Upload specific batch
+  python .\scripts\upload_batch_by_id.py --batch-id "c5732d5c-d69c-4bd7-8e32-9b03eeb93a75"
+
+Example 2: Upload and move files to uploaded_exports
+  python .\scripts\upload_batch_by_id.py --batch-id "2bb11527-25a6-47ff-bb08-723c3ddcf4dc" --archive
+
+Example 3: Upload to CLAIMS_SOURCE schema
+  python .\scripts\upload_batch_by_id.py --batch-id "c5732d5c-d69c-4bd7-8e32-9b03eeb93a75" ^
+    --schema CLAIMS_SOURCE
+
+================================================================================
+                      WHAT HAPPENS ON SUCCESS
+================================================================================
+
+1. Script finds all Parquet files for the batch
+2. Lists the files to be uploaded
+3. Connects to Snowflake
+4. Uploads each file to the specified database/schema
+5. If --archive flag: moves files to exports/uploaded_exports/
+6. Displays summary:
+   - Total files
+   - Successfully uploaded
+   - Failed uploads
+
+================================================================================
+                        TROUBLESHOOTING
+================================================================================
+
+PROBLEM: No Parquet files found
+SOLUTION:
+  - Verify batch ID is correct (use Get-ChildItem command above)
+  - Check exports directory exists
+  - Confirm files haven't been moved/deleted
+
+PROBLEM: Upload fails with connection error
+SOLUTION:
+  - Check Snowflake credentials in config/settings.py
+  - Verify database and schema names
+  - Ensure you have permissions to write to schema
+
+PROBLEM: Files uploaded to wrong schema
+SOLUTION:
+  - Use --schema parameter to specify correct schema:
+    python .\scripts\upload_batch_by_id.py --batch-id "..." --schema CORRECT_SCHEMA
+
+================================================================================
+                           LOGS
+================================================================================
+
+Logs are saved to: logs/upload_batch_by_id.log
+
+View latest logs:
+  Get-Content .\logs\upload_batch_by_id.log -Tail 50
+
+================================================================================
+                     ARCHIVING UPLOADED FILES
+================================================================================
+
+After successful upload, move files to avoid re-uploading:
+  python .\scripts\upload_batch_by_id.py --batch-id "BATCH-ID" --archive
+
+Files move from:
+  exports/[TABLE]/[BATCH-ID]/[table].parquet
+
+To:
+  exports/uploaded_exports/[TABLE]/[table].parquet
+
+================================================================================
+                        MANUAL UPLOAD STEPS
+================================================================================
+
+If you need to upload manually:
+
+1. Find batch ID:
+   Get-ChildItem -Path "exports" -Recurse -Filter "*.parquet"
+
+2. Run upload:
+   python .\scripts\upload_batch_by_id.py --batch-id "YOUR-BATCH-ID"
+
+3. Wait for completion and check output
+
+4. Verify in Snowflake:
+   SELECT COUNT(*) FROM SCHEMA.TABLE_NAME;
+
+5. Archive if successful:
+   python .\scripts\upload_batch_by_id.py --batch-id "YOUR-BATCH-ID" --archive
+
+================================================================================
