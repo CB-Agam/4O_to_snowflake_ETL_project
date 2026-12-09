@@ -60,11 +60,11 @@ _last_table_name = None
 CLAIMS_TABLES = [
     "Accounts",
     "Claims",
-    "Claims Limits and Extensions",
+    # "Claims Limits and Extensions",
     "Claims OS Recovery",
     "Claims Partc Reserve Pmnts",
     "Claims Partc Reserves",
-    "Claims Participants",
+    # "Claims Participants",
     "Claims RI Split",
     "Claims Trans",
     "Claims Trans RI",
@@ -73,11 +73,11 @@ CLAIMS_TABLES = [
     "Global Names",
     "List Manager Table",
     "Locations",
-    "Policy Info",
+    # "Policy Info",
     "Policy Limits of Liability",
     "Policy RI Split",
     "Risk Items",
-    "Transaction",
+    # "Transaction",
 ]
 
 
