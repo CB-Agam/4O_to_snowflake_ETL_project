@@ -58,27 +58,36 @@ _last_table_name = None
 
 # Claims tables to extract
 CLAIMS_TABLES = [
-    "Accounts",
-    "Claims",
+    # "Accounts",
+    # "Claims",
     # "Claims Limits and Extensions",
-    "Claims OS Recovery",
-    "Claims Partc Reserve Pmnts",
-    "Claims Partc Reserves",
+    # "Claims OS Recovery",
+    # "Claims Partc Reserve Pmnts",
+    # "Claims Partc Reserves",
     # "Claims Participants",
-    "Claims RI Split",
-    "Claims Trans",
-    "Claims Trans RI",
-    "EB Claims",
-    "EB Claims Service Dates",
-    "Global Names",
-    "List Manager Table",
-    "Locations",
+    # "Claims RI Split",
+    # "Claims Trans",
+    # "Claims Trans RI",
+    # "EB Claims",
+    # "EB Claims Service Dates",
+    # "Global Names",
+    # "List Manager Table",
+    # "Locations",
     # "Policy Info",
-    "Policy Limits of Liability",
-    "Policy RI Split",
-    "Risk Items",
-    # "Transaction",
+    # "Policy Limits of Liability",
+    # "Policy RI Split",
+    # "Risk Items",
+    "Transaction",
 ]
+
+CLAIMS_SOURCE_FILTERS = {
+    "Transaction": (
+        "(([Created On] >= {ts '2026-11-01 00:00:00'} "
+        "AND [Created On] < {ts '2026-12-01 00:00:00'}) "
+        "OR ([Modified On] >= {ts '2026-11-01 00:00:00'} "
+        "AND [Modified On] < {ts '2026-12-01 00:00:00'}))"
+    ),
+}
 
 
 def _handle_signal(signum, frame):
@@ -388,6 +397,7 @@ def main(argv: list[str] | None = None) -> int:
                     connection_factory=connect_to_4d,
                     fetch_size=args.fetch_size,
                     worker_count=args.workers,
+                    source_filter=CLAIMS_SOURCE_FILTERS.get(table_name),
                 )
                 
                 # Add EXTRACTION_MONTH column to the generated Parquet file

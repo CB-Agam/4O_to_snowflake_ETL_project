@@ -68,7 +68,7 @@ def _is_undefined_source_type(source_data_type: str) -> bool:
     return not normalized or normalized in {"UNDEFINED", "UNKNOWN"}
 
 
-def build_full_table_query(mapping_rows: Sequence[dict[str, str]]) -> str:
+def build_full_table_query(mapping_rows: Sequence[dict[str, str]], source_filter: str | None = None) -> str:
     source_rows = [
         row
         for row in mapping_rows
@@ -94,26 +94,32 @@ def build_full_table_query(mapping_rows: Sequence[dict[str, str]]) -> str:
             )
         )
     )
-    return build_source_query(
+    query = build_source_query(
         next(iter(source_tables)),
         source_columns,
         raw_text_columns=raw_text_columns,
     )
+    if source_filter:
+        query += f" WHERE {source_filter}"
+    return query
 
 
 class SourceRowCountUnavailable(RuntimeError):
     pass
 
 
-def count_source_rows(source_connection: Any, source_table: str) -> int:
+def count_source_rows(source_connection: Any, source_table: str, source_filter: str | None = None) -> int:
     table_name = source_table.strip()
     if not table_name or "\x00" in table_name:
         raise ValueError(f"Invalid 4D source table name: {source_table!r}")
-    quoted_table = "[" + table_name.replace("]", "]]") + "]"
+    quoted_table = "[" + table_name.replace("]", "]]" ) + "]"
     cursor = source_connection.cursor()
     try:
         progress.beat("count")
-        cursor.execute(f"SELECT COUNT(*) FROM {quoted_table}")
+        sql = f"SELECT COUNT(*) FROM {quoted_table}"
+        if source_filter:
+            sql += f" WHERE {source_filter}"
+        cursor.execute(sql)
         result = cursor.fetchone()
     finally:
         cursor.close()

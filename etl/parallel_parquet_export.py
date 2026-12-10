@@ -137,6 +137,7 @@ def export_table_to_parquet_parallel(
     connection_factory: Any,
     fetch_size: int | None = None,
     worker_count: int = 3,
+    source_filter: str | None = None,
 ) -> ParallelParquetExportResult:
     if not 1 <= worker_count <= 3:
         raise ValueError("Worker count must be between 1 and 3")
@@ -162,13 +163,14 @@ def export_table_to_parquet_parallel(
     primary_key = _primary_key_source_column(source_rows)
     key_ranges = None
     if primary_key is None:
-        source_count_before = count_source_rows(source_connection, source_table)
+        source_count_before = count_source_rows(source_connection, source_table, source_filter)
     else:
         source_count_before, key_ranges = _query_key_ranges(
             source_connection,
             source_table,
             primary_key,
             worker_count,
+            source_filter,
         )
     resolved_fetch_size = _resolve_fetch_size(
         source_count_before,
@@ -258,7 +260,7 @@ def export_table_to_parquet_parallel(
 
                 extraction = stream_source_batches(
                     source_connection,
-                    build_full_table_query(mapping_rows),
+                    build_full_table_query(mapping_rows, source_filter),
                     resolved_fetch_size,
                     dispatch,
                 )
@@ -275,14 +277,15 @@ def export_table_to_parquet_parallel(
                 raise RuntimeError("Primary-key range planning did not complete")
             active_workers = len(key_ranges)
             key_index = source_indexes[primary_key]
-            query = build_full_table_query(mapping_rows)
+            query = build_full_table_query(mapping_rows, source_filter)
 
             def extract_range(number: int, key_range: Any) -> _WorkerResult:
                 key_sql = _quote_4d_identifier(primary_key)
                 predicate = f"{key_sql} >= {key_range.lower}"
                 if key_range.upper is not None:
                     predicate += f" AND {key_sql} < {key_range.upper}"
-                worker_query = f"{query} WHERE {predicate} ORDER BY {key_sql}"
+                connector = "AND" if source_filter else "WHERE"
+                worker_query = f"{query} {connector} {predicate} ORDER BY {key_sql}"
                 connection = connection_factory()
                 with connection_lock:
                     if connection is source_connection or any(
@@ -390,7 +393,7 @@ def export_table_to_parquet_parallel(
                 f"{source_table}: count before={source_count_before}, "
                 f"extracted={extracted_count}"
             )
-        source_count_after = count_source_rows(source_connection, source_table)
+        source_count_after = count_source_rows(source_connection, source_table, source_filter)
         if source_count_after != extracted_count:
             raise RuntimeError(
                 f"4D row count changed during extraction for {source_table}: "

@@ -84,12 +84,14 @@ def _query_key_ranges(
     source_table: str,
     primary_key: str,
     worker_count: int,
+    source_filter: str | None = None,
 ) -> tuple[int, list[_KeyRange]]:
     table_sql = _quote_4d_identifier(source_table)
     key_sql = _quote_4d_identifier(primary_key)
     cursor = connection.cursor()
     try:
-        cursor.execute(f"SELECT COUNT(*) FROM {table_sql}")
+        table_filter = f" WHERE {source_filter}" if source_filter else ""
+        cursor.execute(f"SELECT COUNT(*) FROM {table_sql}{table_filter}")
         result = cursor.fetchone()
         if not result or result[0] is None:
             raise RuntimeError(f"4D did not return a row count for {source_table}")
@@ -97,9 +99,9 @@ def _query_key_ranges(
         if source_count == 0:
             return 0, [_KeyRange(0, None, 0)]
 
-        cursor.execute(f"SELECT MIN({key_sql}) FROM {table_sql}")
+        cursor.execute(f"SELECT MIN({key_sql}) FROM {table_sql}{table_filter}")
         minimum_result = cursor.fetchone()
-        cursor.execute(f"SELECT MAX({key_sql}) FROM {table_sql}")
+        cursor.execute(f"SELECT MAX({key_sql}) FROM {table_sql}{table_filter}")
         maximum_result = cursor.fetchone()
         if (
             not minimum_result
@@ -130,6 +132,7 @@ def _query_key_ranges(
                 cursor.execute(
                     f"SELECT COUNT(*) FROM {table_sql} "
                     f"WHERE {key_sql} <= {midpoint}"
+                    f"{(' AND ' + source_filter) if source_filter else ''}"
                 )
                 midpoint_result = cursor.fetchone()
                 if not midpoint_result or midpoint_result[0] is None:
@@ -156,7 +159,7 @@ def _query_key_ranges(
             predicate = f"{key_sql} >= {lower}"
             if upper is not None:
                 predicate += f" AND {key_sql} < {upper}"
-            cursor.execute(f"SELECT COUNT(*) FROM {table_sql} WHERE {predicate}")
+            cursor.execute(f"SELECT COUNT(*) FROM {table_sql} WHERE {predicate}{table_filter}")
             count_result = cursor.fetchone()
             if not count_result or count_result[0] is None:
                 raise RuntimeError(
