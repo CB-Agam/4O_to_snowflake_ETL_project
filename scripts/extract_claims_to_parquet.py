@@ -402,16 +402,25 @@ def main(argv: list[str] | None = None) -> int:
                     result.fetch_size,
                     result.file_path,
                 )
-                status_store.mark_ready(batch_id, target_table)
+                relative_path = result.file_path.resolve().relative_to(
+                    args.export_dir.resolve()
+                )
+                status_store.mark_ready(
+                    batch_id,
+                    target_table,
+                    relative_path,
+                    result.row_count,
+                )
                 audit.finish_step(table_step, "COMPLETE")
                 progress.end_table(table_name, "READY")
                 logger.info("Successfully extracted %s", table_name)
-            except SourceRowCountUnavailable:
-                message = f"Could not obtain row count for {table_name} (table may be empty or inaccessible)"
+            except SourceRowCountUnavailable as exc:
+                message = f"Could not obtain row count for {table_name} (table may be empty or inaccessible): {exc}"
                 logger.warning(message)
-                status_store.mark_ready(batch_id, target_table)
-                audit.finish_step(table_step, "COMPLETE", message)
-                progress.end_table(table_name, "READY")
+                status_store.mark_extraction_failed(batch_id, target_table, message)
+                audit.finish_step(table_step, "FAILED", message)
+                progress.end_table(table_name, "FAILED", error=message)
+                exit_code = 1
             except Exception as exc:
                 logger.exception("Extraction failed for %s", table_name)
                 status_store.mark_extraction_failed(batch_id, target_table, str(exc))
