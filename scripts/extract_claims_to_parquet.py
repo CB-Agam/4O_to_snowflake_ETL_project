@@ -81,12 +81,7 @@ CLAIMS_TABLES = [
 ]
 
 CLAIMS_SOURCE_FILTERS = {
-    "Transaction": (
-        "(([Created On] >= {ts '2026-11-01 00:00:00'} "
-        "AND [Created On] < {ts '2026-12-01 00:00:00'}) "
-        "OR ([Modified On] >= {ts '2026-11-01 00:00:00'} "
-        "AND [Modified On] < {ts '2026-12-01 00:00:00'}))"
-    ),
+    "Transaction": "[Period] >= '202611' AND [Period] <= '202611'",
 }
 
 
