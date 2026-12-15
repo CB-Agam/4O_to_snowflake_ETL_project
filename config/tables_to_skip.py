@@ -8,6 +8,9 @@ TABLES_TO_SKIP = {
     "Profile PDF Documents",
     "Reports",
     "User Signatures",
-    "Transaction",
+    "Acc_Cashed_Cheque_Allocations",
+    "Acc_Cashed_Cheques",
+    "Acc_Cheque_Payments",
+
 
 }

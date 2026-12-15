@@ -18,6 +18,7 @@ if str(PROJECT_ROOT) not in sys.path:
 from config.logging_config import configure_logging
 from config.settings import settings
 from config.tables_to_skip import TABLES_TO_SKIP
+from config.transaction_columns import filter_transaction_mapping_rows
 from connections.fourd_connection import close_4d_connection, connect_to_4d
 from connections.snowflake_connection import (
     close_snowflake_connection,
@@ -147,6 +148,7 @@ def _source_mapping(connection, source_table_name: str, target_table: str) -> li
             "target_column": name,
             "snowflake_datatype": "VARCHAR",
         })
+    rows = filter_transaction_mapping_rows(source_table_name, rows)
     if not rows:
         raise ValueError(f"4D returned no columns for table {source_table_name!r}")
     return rows
